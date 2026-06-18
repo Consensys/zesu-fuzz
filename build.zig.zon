@@ -1,0 +1,11 @@
+.{
+    .name = .zesu_fuzz,
+    .fingerprint = 0xed4f6dec667fcaf,
+    .version = "0.1.0",
+    .paths = .{""},
+    .dependencies = .{
+        .zesu = .{
+            .path = "../zesu",
+        },
+    },
+}
