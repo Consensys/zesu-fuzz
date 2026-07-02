@@ -11,6 +11,7 @@
  *   ./zesu-fuzz precompile    # precompile harness
  *   ./zesu-fuzz deep          # deep multi-type transaction harness
  *   ./zesu-fuzz stateless     # stateless block execution harness (zesu-specific)
+ *   ./zesu-fuzz arithmetic    # arithmetic opcode harness (ADD/MUL/SUB/DIV/EXP/...)
  */
 
 #include <string.h>
@@ -23,6 +24,7 @@ extern int zesu_fuzz_bytecode(const unsigned char *data, unsigned long len);
 extern int zesu_fuzz_precompile(const unsigned char *data, unsigned long len);
 extern int zesu_fuzz_deep(const unsigned char *data, unsigned long len);
 extern int zesu_fuzz_stateless(const unsigned char *data, unsigned long len);
+extern int zesu_fuzz_arithmetic(const unsigned char *data, unsigned long len);
 
 /* AFL++ deferred initialization + persistent mode macros. */
 __AFL_FUZZ_INIT();
@@ -40,6 +42,8 @@ int main(int argc, char **argv) {
             fuzz_fn = zesu_fuzz_deep;
         } else if (strcmp(argv[1], "stateless") == 0) {
             fuzz_fn = zesu_fuzz_stateless;
+        } else if (strcmp(argv[1], "arithmetic") == 0) {
+            fuzz_fn = zesu_fuzz_arithmetic;
         }
     }
 

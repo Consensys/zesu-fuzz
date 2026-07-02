@@ -2,12 +2,13 @@
 //
 // Run once from the zesu-fuzz repo root: zig run src/afl/seeds/create_seeds.zig
 //
-// Creates seed corpora for all five harnesses:
+// Creates seed corpora for all harnesses:
 //   src/afl/seeds/bytecode/      — bytecode interpreter seeds
 //   src/afl/seeds/transaction/   — transaction pipeline seeds
 //   src/afl/seeds/precompile/    — precompile seeds
 //   src/afl/seeds/deep/          — deep multi-type transaction seeds
 //   src/afl/seeds/stateless/     — stateless block execution seeds
+//   src/afl/seeds/arithmetic/    — arithmetic opcode seeds
 
 const std = @import("std");
 
@@ -22,6 +23,7 @@ pub fn main(init: std.process.Init) !void {
         "src/afl/seeds/precompile",
         "src/afl/seeds/deep",
         "src/afl/seeds/stateless",
+        "src/afl/seeds/arithmetic",
     }) |dir| {
         cwd.createDirPath(io, dir) catch {};
     }
@@ -96,6 +98,56 @@ pub fn main(init: std.process.Init) !void {
     // toward valid inputs. Better seeds: copy actual zesu binary inputs.
     try writeStatelessSeed(io, "src/afl/seeds/stateless/empty_ssz.bin");
     try writeStatelessSeed(io, "src/afl/seeds/stateless/zeros_64.bin");
+
+    // ── Arithmetic seeds ──────────────────────────────────────────────────────
+    // Format: spec_id(1) + opcode_idx(1) + gas_limit(8) + a(32) + b(32) + c(32) = 106 bytes
+    //
+    // opcode_idx % 11: 0=ADD 1=MUL 2=SUB 3=DIV 4=SDIV 5=MOD 6=SMOD 7=ADDMOD 8=MULMOD 9=EXP 10=SIGNEXTEND
+    //
+    // Seeds target known edge cases in U256 arithmetic: wraparound overflow,
+    // division/modulo by zero, signed integer minimum divided by negative one,
+    // and ternary modulus with zero denominator.
+    const zero32: [32]u8 = .{0} ** 32;
+    const max32: [32]u8 = .{0xff} ** 32; // MAX_U256 / INT256 -1 in two's complement
+    var one32: [32]u8 = .{0} ** 32;
+    one32[31] = 1;
+    var two32: [32]u8 = .{0} ** 32;
+    two32[31] = 2;
+    var three32: [32]u8 = .{0} ** 32;
+    three32[31] = 3;
+    var exp255: [32]u8 = .{0} ** 32;
+    exp255[31] = 255; // exponent = 255, so EXP(2, 255) = 2^255 = MIN_INT256
+    // MIN_INT256 = 0x8000...0000 (big-endian): sign bit set, all others zero
+    var min_int256: [32]u8 = .{0} ** 32;
+    min_int256[0] = 0x80;
+    // SIGNEXTEND(b=0, x=0x80): sign-extends byte 0 (rightmost) of 0x80 → 0xFF..FF80
+    var val_0x80: [32]u8 = .{0} ** 32;
+    val_0x80[31] = 0x80;
+
+    // ADD: 0 + 0 (baseline)
+    try writeArithmeticFile(io, "src/afl/seeds/arithmetic/add_zero.bin", spec, 0, gas, zero32, zero32, zero32);
+    // ADD: MAX_U256 + 1 (wraps to 0)
+    try writeArithmeticFile(io, "src/afl/seeds/arithmetic/add_overflow.bin", spec, 0, gas, max32, one32, zero32);
+    // MUL: MAX_U256 * MAX_U256 (large overflow)
+    try writeArithmeticFile(io, "src/afl/seeds/arithmetic/mul_overflow.bin", spec, 1, gas, max32, max32, zero32);
+    // SUB: 0 - 1 (wraps to MAX_U256)
+    try writeArithmeticFile(io, "src/afl/seeds/arithmetic/sub_underflow.bin", spec, 2, gas, zero32, one32, zero32);
+    // DIV: 1 / 0 → 0 per EVM spec
+    try writeArithmeticFile(io, "src/afl/seeds/arithmetic/div_by_zero.bin", spec, 3, gas, one32, zero32, zero32);
+    // SDIV: INT256_MIN / -1 → INT256_MIN per EVM spec (not MAX_INT256)
+    try writeArithmeticFile(io, "src/afl/seeds/arithmetic/sdiv_min_neg_one.bin", spec, 4, gas, min_int256, max32, zero32);
+    // MOD: 1 % 0 → 0 per EVM spec
+    try writeArithmeticFile(io, "src/afl/seeds/arithmetic/mod_by_zero.bin", spec, 5, gas, one32, zero32, zero32);
+    // ADDMOD: (MAX + MAX) % 3 (tests intermediate 257-bit addition)
+    try writeArithmeticFile(io, "src/afl/seeds/arithmetic/addmod_overflow.bin", spec, 7, gas, max32, max32, three32);
+    // ADDMOD: (1 + 1) % 0 → 0 per EVM spec (ternary mod-by-zero)
+    try writeArithmeticFile(io, "src/afl/seeds/arithmetic/addmod_zero_n.bin", spec, 7, gas, one32, one32, zero32);
+    // MULMOD: (MAX * MAX) % 3 (tests intermediate 512-bit product)
+    try writeArithmeticFile(io, "src/afl/seeds/arithmetic/mulmod_overflow.bin", spec, 8, gas, max32, max32, three32);
+    // EXP: 2 ^ 255 = MIN_INT256 (large exponent, exercises EIP-160 gas + result)
+    try writeArithmeticFile(io, "src/afl/seeds/arithmetic/exp_pow255.bin", spec, 9, gas, two32, exp255, zero32);
+    // SIGNEXTEND: b=0, x=0x80 → 0xFF..FF80 (bit 7 set, fills upper 248 bits with 1s)
+    try writeArithmeticFile(io, "src/afl/seeds/arithmetic/signextend_neg.bin", spec, 10, gas, zero32, val_0x80, zero32);
 
     try std.Io.File.stderr().writeStreamingAll(io, "Seed files created.\n");
 }
@@ -175,6 +227,28 @@ fn writeDeepFile(io: std.Io, path: []const u8, tx_type: u8, spec: u8, gas: u64) 
     try writeBytes(io, f, &(.{0} ** 4)); // counts
     try writeBytes(io, f, &(.{0} ** 2)); // calldata_len = 0
     try writeBytes(io, f, &(.{0} ** 2)); // bytecode_len = 0
+}
+
+fn writeArithmeticFile(
+    io: std.Io,
+    path: []const u8,
+    spec: u8,
+    opcode_idx: u8,
+    gas: u64,
+    a: [32]u8,
+    b: [32]u8,
+    c: [32]u8,
+) !void {
+    const f = try std.Io.Dir.cwd().createFile(io, path, .{});
+    defer f.close(io);
+    var gas_le: [8]u8 = undefined;
+    std.mem.writeInt(u64, &gas_le, gas, .little);
+    try writeBytes(io, f, &.{spec});
+    try writeBytes(io, f, &.{opcode_idx});
+    try writeBytes(io, f, &gas_le);
+    try writeBytes(io, f, &a);
+    try writeBytes(io, f, &b);
+    try writeBytes(io, f, &c);
 }
 
 fn writeStatelessSeed(io: std.Io, path: []const u8) !void {

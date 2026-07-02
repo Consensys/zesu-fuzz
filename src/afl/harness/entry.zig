@@ -8,6 +8,7 @@
 //   zesu_fuzz_precompile   — precompile dispatch (C library bindings: blst, mcl, secp256k1)
 //   zesu_fuzz_deep         — all 5 tx types with real validation and multi-account state
 //   zesu_fuzz_stateless    — SSZ decode + MPT + stateless block execution (zesu-specific)
+//   zesu_fuzz_arithmetic   — arithmetic opcodes (ADD/MUL/SUB/DIV/SDIV/MOD/SMOD/ADDMOD/MULMOD/EXP/SIGNEXTEND)
 
 const std = @import("std");
 const primitives = @import("primitives");
@@ -23,6 +24,7 @@ const fuzz_bytecode_mod = @import("fuzz_bytecode.zig");
 const fuzz_precompile_mod = @import("fuzz_precompile.zig");
 const fuzz_deep_mod = @import("fuzz_deep.zig");
 const fuzz_stateless_mod = @import("fuzz_stateless.zig");
+const fuzz_arithmetic_mod = @import("fuzz_arithmetic.zig");
 
 pub export fn zesu_fuzz_bytecode(data: [*]const u8, len: usize) c_int {
     return fuzz_bytecode_mod.zesu_fuzz_bytecode(data, len);
@@ -35,6 +37,9 @@ pub export fn zesu_fuzz_deep(data: [*]const u8, len: usize) c_int {
 }
 pub export fn zesu_fuzz_stateless(data: [*]const u8, len: usize) c_int {
     return fuzz_stateless_mod.zesu_fuzz_stateless(data, len);
+}
+pub export fn zesu_fuzz_arithmetic(data: [*]const u8, len: usize) c_int {
+    return fuzz_arithmetic_mod.zesu_fuzz_arithmetic(data, len);
 }
 
 /// Full transaction fuzzing harness.

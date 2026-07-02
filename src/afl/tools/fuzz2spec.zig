@@ -1,7 +1,7 @@
 // fuzz2spec.zig — Convert a binary fuzz input file to a spec test JSON fixture.
 //
 // Usage: fuzz2spec <binary-fuzz-input-file> [harness]
-//   harness: "transaction" (default), "bytecode"
+//   harness: "transaction" (default), "bytecode", "arithmetic"
 //
 // Output: JSON to stdout, compatible with src/spec_test/main.zig format.
 // The "post" state is intentionally empty — the JSON documents the crash/finding
@@ -24,7 +24,7 @@ pub fn main() !void {
     defer std.process.argsFree(alloc, args);
 
     if (args.len < 2) {
-        std.debug.print("Usage: fuzz2spec <fuzz-input-file> [transaction|bytecode|precompile|deep]\n", .{});
+        std.debug.print("Usage: fuzz2spec <fuzz-input-file> [transaction|bytecode|precompile|deep|arithmetic]\n", .{});
         std.debug.print("  Harness must match the findings subdirectory (default: transaction).\n", .{});
         std.debug.print("  Example: fuzz2spec findings/bytecode/crashes/id:000000 bytecode\n", .{});
         std.process.exit(1);
@@ -40,6 +40,8 @@ pub fn main() !void {
 
     if (std.mem.eql(u8, harness, "bytecode")) {
         try emitBytecodeSpec(stdout, file_data, args[1]);
+    } else if (std.mem.eql(u8, harness, "arithmetic")) {
+        try emitArithmeticSpec(stdout, file_data, args[1]);
     } else {
         try emitTransactionSpec(stdout, file_data, args[1]);
     }
@@ -154,6 +156,82 @@ fn emitBytecodeSpec(writer: anytype, data: []const u8, source_name: []const u8) 
     try writer.print("        \"balance\": \"0x0\", \"nonce\": \"0x0\",\n", .{});
     try writer.print("        \"code\": \"0x", .{});
     for (input.bytecode) |b| try writer.print("{x:0>2}", .{b});
+    try writer.print("\",\n", .{});
+    try writer.print("        \"storage\": {{}}\n", .{});
+    try writer.print("      }}\n", .{});
+    try writer.print("    }},\n", .{});
+    try writer.print("    \"transaction\": {{\n", .{});
+    try writer.print("      \"sender\": \"0x{s}\",\n", .{fmtAddr(caller)});
+    try writer.print("      \"to\": \"0x{s}\",\n", .{fmtAddr(target)});
+    try writer.print("      \"data\": [\"0x\"],\n", .{});
+    try writer.print("      \"gasLimit\": [\"0x{x}\"],\n", .{input.gas_limit});
+    try writer.print("      \"value\": [\"0x0\"],\n", .{});
+    try writer.print("      \"gasPrice\": \"0x1\",\n", .{});
+    try writer.print("      \"nonce\": \"0x0\"\n", .{});
+    try writer.print("    }},\n", .{});
+    try writer.print("    \"post\": {{\n", .{});
+    try writer.print("      \"{s}\": [\n", .{fork_name});
+    try writer.print("        {{\"indexes\": {{\"data\": 0, \"gas\": 0, \"value\": 0}}, \"state\": {{}}}}\n", .{});
+    try writer.print("      ]\n", .{});
+    try writer.print("    }}\n", .{});
+    try writer.print("  }}\n", .{});
+    try writer.print("}}\n", .{});
+}
+
+fn emitArithmeticSpec(writer: anytype, data: []const u8, source_name: []const u8) !void {
+    const input = input_decoder.decodeArithmeticFuzzInput(data) orelse {
+        std.debug.print("Error: input too short for arithmetic format (need >= 74 bytes, got {})\n", .{data.len});
+        std.process.exit(1);
+    };
+
+    // Reconstruct the synthesized bytecode (mirrors fuzz_arithmetic.zig logic).
+    const ARITH_OPCODES = [11]u8{ 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b };
+    const ARITH_NAMES = [11][]const u8{
+        "ADD", "MUL", "SUB", "DIV", "SDIV", "MOD", "SMOD", "ADDMOD", "MULMOD", "EXP", "SIGNEXTEND",
+    };
+    const opcode = ARITH_OPCODES[input.opcode_idx];
+    const ternary = input.opcode_idx == 7 or input.opcode_idx == 8;
+
+    var bytecode_buf: [108]u8 = undefined;
+    var pos: usize = 0;
+    if (ternary) {
+        bytecode_buf[pos] = 0x7f; pos += 1;
+        @memcpy(bytecode_buf[pos..][0..32], &input.operand_c); pos += 32;
+    }
+    bytecode_buf[pos] = 0x7f; pos += 1;
+    @memcpy(bytecode_buf[pos..][0..32], &input.operand_b); pos += 32;
+    bytecode_buf[pos] = 0x7f; pos += 1;
+    @memcpy(bytecode_buf[pos..][0..32], &input.operand_a); pos += 32;
+    bytecode_buf[pos] = opcode; pos += 1;
+    bytecode_buf[pos] = 0x60; bytecode_buf[pos + 1] = 0x00; pos += 2;
+    bytecode_buf[pos] = 0x52; pos += 1;
+    bytecode_buf[pos] = 0x60; bytecode_buf[pos + 1] = 0x20; pos += 2;
+    bytecode_buf[pos] = 0x60; bytecode_buf[pos + 1] = 0x00; pos += 2;
+    bytecode_buf[pos] = 0xf3; pos += 1;
+    const bytecode_slice = bytecode_buf[0..pos];
+
+    const caller: primitives.Address = [_]u8{0x10} ** 20;
+    const target: primitives.Address = [_]u8{0x20} ** 20;
+    const basename = std.fs.path.basename(source_name);
+    const fork_name = specIdToForkName(input.spec_id);
+
+    try writer.print("{{\n", .{});
+    try writer.print("  \"{s}_{s}_{s}\": {{\n", .{ basename, fork_name, ARITH_NAMES[input.opcode_idx] });
+    try writer.print("    \"env\": {{\n", .{});
+    try writer.print("      \"currentCoinbase\": \"0x{s}\",\n", .{fmtAddr([_]u8{0} ** 20)});
+    try writer.print("      \"currentNumber\": \"0x1\",\n", .{});
+    try writer.print("      \"currentTimestamp\": \"0x1\",\n", .{});
+    try writer.print("      \"currentGasLimit\": \"0x7fffffffffffffff\",\n", .{});
+    try writer.print("      \"currentBaseFee\": \"0x0\",\n", .{});
+    try writer.print("      \"currentDifficulty\": \"0x0\",\n", .{});
+    try writer.print("      \"currentRandom\": \"0x{s}\"\n", .{fmtHash([_]u8{0} ** 32)});
+    try writer.print("    }},\n", .{});
+    try writer.print("    \"pre\": {{\n", .{});
+    try writer.print("      \"0x{s}\": {{\"balance\": \"0xffffffffffffffffffffffffffffffff\", \"nonce\": \"0x0\", \"code\": \"0x\", \"storage\": {{}}}},\n", .{fmtAddr(caller)});
+    try writer.print("      \"0x{s}\": {{\n", .{fmtAddr(target)});
+    try writer.print("        \"balance\": \"0x0\", \"nonce\": \"0x0\",\n", .{});
+    try writer.print("        \"code\": \"0x", .{});
+    for (bytecode_slice) |b| try writer.print("{x:0>2}", .{b});
     try writer.print("\",\n", .{});
     try writer.print("        \"storage\": {{}}\n", .{});
     try writer.print("      }}\n", .{});

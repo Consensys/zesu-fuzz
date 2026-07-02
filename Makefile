@@ -59,7 +59,7 @@ HARNESS      := $(REPO_ROOT)/zesu-fuzz
 SEEDS        := $(REPO_ROOT)/src/afl/seeds
 DICTS        := $(REPO_ROOT)/src/afl/dictionaries
 
-.PHONY: all deps afl-lib harness seeds fuzz-tx fuzz-bytecode fuzz-precompile fuzz-deep fuzz-stateless convert stats clean help
+.PHONY: all deps afl-lib harness seeds fuzz-tx fuzz-bytecode fuzz-precompile fuzz-deep fuzz-stateless fuzz-arithmetic convert stats clean help
 
 all: harness
 
@@ -184,6 +184,19 @@ fuzz-stateless: harness
 		-t 30000 \
 		-- $(HARNESS) stateless
 
+# Arithmetic opcode fuzzer — ADD MUL SUB DIV SDIV MOD SMOD ADDMOD MULMOD EXP SIGNEXTEND
+fuzz-arithmetic: harness
+	@mkdir -p $(FINDINGS_DIR)/arithmetic
+	@[ -f $(SEEDS)/arithmetic/add_zero.bin ] || (cd $(REPO_ROOT) && zig run src/afl/seeds/create_seeds.zig)
+	@echo "==> Starting arithmetic opcode fuzzer (Ctrl-C to stop)"
+	$(AFL_ENV) \
+	afl-fuzz \
+		-i $(SEEDS)/arithmetic \
+		-o $(FINDINGS_DIR)/arithmetic \
+		-x $(DICTS)/evm_values.dict \
+		-t 5000 \
+		-- $(HARNESS) arithmetic
+
 # Multi-core transaction fuzzer
 CORES ?= $(shell nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 2)
 fuzz-tx-parallel: harness
@@ -246,6 +259,7 @@ help:
 	@echo "  make fuzz-precompile     Fuzz precompile inputs"
 	@echo "  make fuzz-deep           Fuzz all tx types with real validation"
 	@echo "  make fuzz-stateless      Fuzz stateless block execution (zesu-specific)"
+	@echo "  make fuzz-arithmetic     Fuzz arithmetic opcodes (ADD/MUL/SUB/DIV/EXP/...)"
 	@echo "  make fuzz-tx-parallel    Multi-core transaction fuzzer"
 	@echo "  make convert             Convert crash findings to spec test JSON"
 	@echo "  make stats               Show AFL++ campaign statistics"

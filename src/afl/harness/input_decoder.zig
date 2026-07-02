@@ -398,6 +398,56 @@ pub fn decodeDeepTxInput(data: []const u8) ?DeepTxInput {
     return inp;
 }
 
+/// Decoded arithmetic opcode fuzz input.
+///
+/// Binary format (minimum 74 bytes):
+///   [0]       spec_id (u8, clamped to MAX_SPEC_ID)
+///   [1]       opcode_idx (u8, % 11 → ADD/MUL/SUB/DIV/SDIV/MOD/SMOD/ADDMOD/MULMOD/EXP/SIGNEXTEND)
+///   [2..9]    gas_limit (u64 LE, capped at MAX_GAS)
+///   [10..41]  operand_a (32 bytes, big-endian U256) — top of stack
+///   [42..73]  operand_b (32 bytes, big-endian U256) — second on stack
+///   [74..105] operand_c (32 bytes, big-endian U256) — third operand for ADDMOD/MULMOD;
+///             zeroed when input is shorter than 106 bytes
+pub const ArithmeticFuzzInput = struct {
+    spec_id: primitives.SpecId,
+    opcode_idx: u8,
+    gas_limit: u64,
+    operand_a: [32]u8,
+    operand_b: [32]u8,
+    operand_c: [32]u8,
+};
+
+/// Decode a binary fuzz buffer into an ArithmeticFuzzInput.
+/// Returns null if the buffer is too short (minimum 74 bytes).
+pub fn decodeArithmeticFuzzInput(data: []const u8) ?ArithmeticFuzzInput {
+    // Minimum: spec_id(1) + opcode_idx(1) + gas_limit(8) + a(32) + b(32) = 74
+    if (data.len < 74) return null;
+
+    const spec_id: primitives.SpecId = @enumFromInt(@min(data[0], MAX_SPEC_ID));
+    const opcode_idx = data[1] % 11;
+    const gas_limit = @min(std.mem.readInt(u64, data[2..10], .little), MAX_GAS);
+
+    var operand_a: [32]u8 = undefined;
+    @memcpy(&operand_a, data[10..42]);
+
+    var operand_b: [32]u8 = undefined;
+    @memcpy(&operand_b, data[42..74]);
+
+    var operand_c: [32]u8 = .{0} ** 32;
+    if (data.len >= 106) {
+        @memcpy(&operand_c, data[74..106]);
+    }
+
+    return ArithmeticFuzzInput{
+        .spec_id = spec_id,
+        .opcode_idx = opcode_idx,
+        .gas_limit = gas_limit,
+        .operand_a = operand_a,
+        .operand_b = operand_b,
+        .operand_c = operand_c,
+    };
+}
+
 /// Decode a binary fuzz buffer into a PrecompileFuzzInput.
 /// Returns null if the buffer is too short.
 pub fn decodePrecompileFuzzInput(data: []const u8) ?PrecompileFuzzInput {
